@@ -217,9 +217,11 @@ downloads/<UP主名>/
       ffmpeg essentials 压缩包 119 MB、BtbN LGPL 版 171 MB；
       还缺"解压后 ffmpeg.exe 单体大小"和"整包 zip 实际大小"两个数。
 - [x] 脱敏发布包：`_build.py` 一键产出，白名单复制 + 正则脱敏 + 泄露自检（命中即不出包）。
-      当前产出 `bilibili-up-archive-2.3.0-lite.zip`，实测 **0.07 MB**。
-- [ ] **上传发布**（社区作品 / 技能市场）——脱敏包已就绪，发布渠道待定。
-      发布前先按 `PUBLISHING.md` 过一遍，并复核 `ATTRIBUTION.md` 里第三方项目是否仍维护。
+      当前产出 `bilibili-up-archive-2.3.0-lite.zip`，实测 **0.08 MB**。
+- [x] **GitHub 发布**：<https://github.com/dmcyer/bilibili-up-archive>（MIT）。
+      发布前已按 `PUBLISHING.md` 脱敏、跑过泄露自检和 65 项自检。
+- [ ] **技能市场 / 社区作品上传**：脱敏包已就绪，渠道待定。
+      上传前再复核一遍 `ATTRIBUTION.md` 里第三方项目的维护状态。
 
 ### 功能
 
