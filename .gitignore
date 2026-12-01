@@ -1,0 +1,20 @@
+# 本地配置（含个人路径与 cookie 路径），不入库
+config.json
+
+# --login 默认落盘的 cookie（等同账号密码），绝不入库
+cookie.txt
+*.cookies.txt
+bili_cookies.txt
+
+# 运行产物
+state.json
+PROGRESS.md
+FAILED.txt
+_download.log
+*.mp4
+.archive.txt
+.cookies.txt
+
+# Python
+__pycache__/
+*.pyc

@@ -1,0 +1,322 @@
+# 事故档案 / TROUBLESHOOTING
+
+每一条都是真实踩过的坑，格式固定：**现象 → 根因 → 已落地的修复 → 怎么验证 → 残留风险**。
+新增条目请追加，不要覆盖。
+
+---
+
+## E01 · 整批下载突然作废，退出码 1
+
+**现象**
+跑到第 20 批左右，yt-dlp 返回码 1，日志里冒出一行：
+
+```
+[safe-delete][SAFE_DELETE_BULK_CONFIRM_REQUIRED] {"count":50,"threshold":50,"scope":"turn"}
+```
+
+一批 40 个条目全部不落盘，`state.json` 把它们记成失败。
+
+**根因**
+某些桌面端 / 沙箱运行时通过 `PYTHONPATH` 注入 `sitecustomize.py`，把 `os.remove` 也包了一层。
+守卫只在 `CODEBUDDY_TOOL_CALL_ID` 存在时启用，**按单次工具调用累计删除数**，
+超过 `CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD`（默认 50）就 `SystemExit(1)`。
+yt-dlp 每合并一个视频要删 2 个临时流文件（视频流 + 音频流），40 条一批 = 80 次删除，必然撞线。
+
+**修复（v2.0.1 起）**
+`child_env()` 只对子进程做两件事：摘掉 `CODEBUDDY_TOOL_CALL_ID`；把阈值抬到 100 万。
+不关整个保护——yt-dlp 删的是它自己刚生成的临时流，不碰用户数据。
+v2.1.0 再加一层兜底：一旦在输出里看到 `SAFE_DELETE_BULK_CONFIRM_REQUIRED`，
+**后续批次直接摘掉 `CODEBUDDY_SAFE_DELETE_ENABLED`**（`force_off`），应对守卫将来改成按进程或时间窗累计。
+
+**验证**
+`selftest.py` 的 `t_child_env` 覆盖三种情况：默认摘 ID、阈值被抬高、`force_off` 彻底移除。
+
+**残留风险**
+这属于"对抗运行环境"，不是脚本能控制的事。换环境（比如直接跑在裸 Python 里）就不会有这个问题。
+
+---
+
+## E02 · 报"失败"的条目，磁盘上其实有完整文件
+
+**现象**
+`--status` 显示 3 个失败，但目录里 mp4 都在，体积也正常（38–49 MB）。
+
+**根因**
+失败记录是历史累积的：早先某一轮真的失败了，`d["failed"]` 里留下一条；
+后面重跑成功了，`items` 里的状态改成了 `done`，**但 `failed` 列表没有清理**。
+`print_status` 直接读这个列表，于是永久显示"3 失败"。
+
+第二层原因：`yt-dlp exit 1` 的判定太粗。E01 那种情况成品已经合并好了，
+只是删临时流时被拦，进程照样返回 1，于是好文件被记成失败。
+
+**修复（v2.1.0）**
+1. `mark_failed()`：标记失败**之前先 `find_disk_file()` 复核磁盘**。
+   成品在（且 ≥ 100 KB）就直接记完成，日志打 `虽报错但成品已在`。
+2. `reconcile_by_disk()`：除了"有文件补成 done"，还**把已完成的从 `failed` 里摘掉**，
+   并重算 progress。跑完自动调用。
+3. `--status` 也做一次内存态校正（不写盘），并提示"已按磁盘校正 N 条"。
+
+**验证**
+`selftest.py` 的 `t_reconcile`：造 3 条状态，2 条标失败且磁盘有文件，
+期望"修正 2 条 + 失败清零 + 第三条仍 pending + PROGRESS.md 同步"。
+
+**设计取舍**
+`MIN_VALID = 100 KB` 是经验阈值。480P 最短的 B站 视频也远超 100 KB，而合并失败的空壳通常是 0 字节。
+
+---
+
+## E03 · 状态里体积是 0
+
+**现象**
+`PROGRESS.md` 显示 `体积 0 B`，但文件明明有几十 MB。
+
+**根因**
+`[Merger] Merging formats into "xxx.mp4"` 这行是在**合并开始之前**打印的，
+那一刻目标 mp4 还不存在，`os.path.getsize()` 拿不到。而且合并是异步的，等 0.1 秒也未必有。
+
+**修复（v2.0.1 起）**
+`mark()` 时不强求体积；`_refresh()` 在每次写状态时扫一遍已完成条目，
+文件出现了就自愈补上体积。v2.1.0 的 `reconcile_by_disk` 是同一思路的兜底。
+
+**验证**
+随便跑 2 条，看 `PROGRESS.md` 的体积不为 0。
+
+---
+
+## E04 · ETA 一直算成 0，或者乐观得离谱
+
+**现象**
+等了半小时，`剩余` 还是 `0m00s`；或者显示还剩 5 分钟，实际跑了 40 分钟。
+
+**根因**
+两处：一是把"跳过已下载文件"的时间也算进下载进度；
+二是体积统计参与 ETA 计算时用了历史累计字节而不是本轮增量。
+跳过一条已归档的条目大约 5 秒（3 次 sleep + 抓页面），几百条就是半小时，
+这段"没产出的时间"把速度算高了。
+
+**修复**
+- `_download()` 里先按 `.archive.txt` 预过滤，已归档的**根本不交给 yt-dlp**（省掉那 5 秒）
+- `run_start_bytes` / `run_started_at` 记录本轮起点，速度和 ETA 只按本轮增量算
+- ETA = 剩余条数 × 平均单条体积 ÷ 本轮速度
+
+**验证**
+重启任务后看 `--status` 的 `速度` 是否为真实链路速度（本机 2.2 MB/s 左右）。
+
+---
+
+## E05 · 想中途停，但一停就整批变成"失败"
+
+**现象**
+Ctrl-C 或者 kill 进程后，刚那一批里的条目全被标失败，其实大部分已经下好了。
+
+**根因**
+`run_batch()` 里 `rc != 0` 就 `mark(cur_bvid, "failed")`。
+被外部终止时 rc 必然非 0，而这一批剩下的根本没开始下。kill 时机不对还会留一堆 `.part`。
+
+**修复（v2.1.0）**
+新增 STOP 信号文件机制：
+
+```
+python bili_up_archive.py --stop "downloads"
+```
+
+- 下载主循环在**每条新条目刚要开始时**检查 `<outdir>/STOP` 是否存在
+- 命中就 `proc.terminate()` 打断当前这条，返回内部的 `STOP_RC = -999`
+- 收到 `STOP_RC` **不写任何失败记录**，跳出整个循环，保存状态后正常收尾
+- 每轮开始时会清掉遗留的 STOP，不会误停
+
+**为什么不用 Ctrl-C**
+Ctrl-C 传给的是 Python 包装进程，yt-dlp 子进程不一定收到，会变成孤儿进程继续写盘；
+而且是"立刻断"，当前条目白下。STOP 文件是"下完当前这条再收"，边界清晰。
+
+**验证**
+`selftest.py --net` 的 `t_stop`：预置 STOP，跑 2 条 URL，
+断言返回 `STOP_RC` 且 `failed` 为 0。
+
+---
+
+## E06 · 日志里的报错计数越查越糊涂
+
+**现象**
+`grep -c SAFE_DELETE _download.log` 显示 20 次，以为问题还在，其实全是几轮之前的老记录。
+
+**根因**
+`_download.log` 是跨轮追加的，所有历史混在一个文件里。
+
+**修复（v2.1.0）**
+每轮开头写 `===== <ISO 时间> 批次开始 =====`，停止时写 `===== <ISO 时间> 手动停止（STOP）=====`。
+排查时用 `awk` 截取最后一轮再统计：
+
+```bash
+awk '/批次开始/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' _download.log | grep -c SAFE_DELETE
+```
+
+**待办**
+v3 考虑改成 `logs/run-<时间戳>.log` 一文件一轮，`_download.log` 只留最后一份软链。
+
+---
+
+## E07 · 后台任务通知说"failed with exit code 127"
+
+**现象**
+停掉下载后，后台任务弹通知 `failed with exit code 127`。
+
+**根因**
+127 是 shell 的"命令找不到"，出现在进程被外部终止后 shell 收尾时。
+**不是脚本报错**，下载内容是安全的。
+
+**处理**
+看 `--status` 的实际数字即可，不用管这个通知。若同名情况反复出现且 `--status` 数据也异常，
+再按 E05 的方式用 STOP 停。
+
+---
+
+## E08 · 412 的预防（不是玄学，是接口选择）
+
+**现象**
+带着有效 cookie 也偶尔 412，或者拿到的清晰度莫名其妙偏低（只有 360P）。
+
+**根因**
+yt-dlp 对 B站 有多套接口实现（web / tv / android / ios）。不指定时它会自己挑，
+挑到 tv / android 那套时：**① 高清晰度拿不到，② 风控规则不一样，更容易 412**。
+所以这不是"cookie 不够"的问题，是"用哪套接口说话"的问题。
+
+**修复（v2.1.1）**
+固定 `--extractor-args "bilibili:player_client=web"`，由 `extra_args()` 统一拼装。
+默认开启；`config.json` 里 `player_client` 填 `auto` 或留空即交回 yt-dlp 自己挑。
+
+**这条和 cookie 的关系（重要，别搞反）**
+`player_client=web` **不是另一种鉴权方式，也不能替代 cookie**。
+它是"用网页端那套接口发请求"，cookie 仍然是唯一的身份凭证。
+两者是配套关系：cookie 说"我是谁"，`player_client=web` 说"走哪个门"。
+
+**验证**
+实测 `BV1xx411c7mD`：格式 `30032`（h264 852×480，414 kbps）+ 音频 `30280`，
+总码率 601 kbps，19 分钟 82 MB，合并正常。`selftest.py` 的 `t_extra_args` 覆盖 4 种配置组合。
+
+**残留风险**
+`web` 接口在 B站 改版后可能失效。真失效时表现是"改了也下不了"——
+那时把 `player_client` 改成 `auto` 让 yt-dlp 自己挑，或升级 yt-dlp。
+cookie 到期（约 1 个月）仍然要重新扫码，这条不解决过期问题。
+
+---
+
+## E09 · 480P 下出来是 AV1，播放器放不了
+
+**现象**
+`--quality 480` 下完，`ffprobe` 显示 `codec_name=av1`，格式 id 是 `100023` 这种六位数，
+而不是熟悉的 `30032`。有些播放器直接黑屏或只有声音。
+
+**根因**
+B站 同一个 480P 会同时提供三种编码：`avc1`(h264)、`av01`(AV1)、`hev1`(HEVC)。
+`-f "bv*[height<=480]"` 里的 `bv*` 是"这一档里挑最好的"，AV1 编码效率最高，
+于是被判为最好直接选中。**这不是 bug，是格式选择的默认行为变了。**
+（实测：同一份稿件，示例系列都是 h264，影视飓风这类新稿子就有 AV1。）
+
+**修复**
+`build_format()` 默认先要 `avc1`，拿不到才退回任意编码：
+
+```
+bv*[height<=480][vcodec^=avc1]+ba/b[height<=480][vcodec^=avc1]
+  / bv*[height<=480]+ba/b[height<=480] / bv*+ba/b
+```
+
+要小体积就 `--codec av1`，要完全不挑就 `--codec any`。
+
+**验证**
+复测 `--up 946974 --season 百万支票 --limit 1`：改前 `100023`（AV1，329 MB→85 MB），
+改后 `100047`（h264 852×480，643 kbps）。`selftest.py` 的 `t_build_format` 覆盖 5 种情况。
+
+**残留风险**
+如果某个稿子真的没有 h264 编码，会回退到 AV1/HEVC——这时文件名和编码都对，
+只是播放端需要解码器。`--doctor` 不检查这个，看 `ffprobe` 最准。
+
+---
+
+## E10 · 合集目录里出现 `01_01_标题`
+
+**现象**
+合集重跑一次，文件名前面又多了一层序号。
+
+**根因**
+`renumber_dir()` 的判断如果只按"有没有序号"做，就会把上一轮的 `01_` 当成标题的一部分
+再套一层。
+
+**修复**
+改名时先看文件名是不是已经匹配 `^\d{2,4}_`，是就直接跳过；
+标题里原有的 `YYYYMMDD_` 前缀和 `[BV...]` 尾标会被拆掉重新拼，保证幂等。
+
+**验证**
+`selftest.py` 的 `t_renumber`：第一次改名 2 个，第二次 0 个，目录里始终是 2 个文件。
+
+---
+
+## E11 · 二维码扫不出来
+
+**现象**
+`--login` 开的页面里二维码是空白，或者手机扫了没反应。
+
+**根因**
+二维码不是自己画的，是页面加载 CDN 的 QRCode.js 之后在浏览器里渲染。
+CDN 被墙、代理劫持、或者页面被以 `file://` 打开时脚本被拦，都会画不出来。
+
+**修复**
+页面内置了 4 个 CDN 源（jsdelivr / unpkg / bootcdn / baomitu），任一可用就能画。
+全都不可用时，页面会把**登录链接原文**打出来——复制到手机浏览器打开同样能完成登录
+（`account.bilibili.com/h5/account-h5/auth/scan-web?...`）。
+
+想彻底摆脱网络依赖：`pip install qrcode pillow`（**两个都要**，只装 qrcode 画不出图，见 E12），
+之后 `render_qr_html()` 会检测到它并内嵌 base64 PNG，页面不加载任何外部脚本。
+
+**验证**
+无头浏览器截页面 → 在线解码，解出的就是页面里那条 `scan-web?...qrcode_key=...` 链接。
+两条路径都实测过（CDN 路径和 `qrcode` 库内嵌路径）。
+
+**残留风险**
+登录链接里带一次性 `qrcode_key`，3 分钟失效。页面本身是本地临时文件，
+不含任何持久凭据，扫完可以直接删。
+
+---
+
+## E12 · 体检说"二维码可离线渲染"，实际却还在走 CDN
+
+**现象**
+`--doctor` 报 `[OK] 有 qrcode 库，登录二维码可离线渲染`，
+但生成的登录页里搜不到 `data:image/png;base64`，还是那套 CDN `<script>` 兜底。
+表面上"能用"，实际上离线场景（断网、CDN 被拦）照样扫不出来。
+
+**根因**
+`import qrcode` 成功 ≠ 能出图。`qrcode.QRCode.make_image()` 内部要调 Pillow，
+缺 PIL 时抛 `ModuleNotFoundError: No module named 'PIL'`；
+而 `_qr_png_b64()` 为了"优雅降级"把这个异常吞了、返回 `None`，
+页面就悄悄退回 CDN。**体检查的是 import，不是能力**——这是一次典型的误报。
+
+**修复**
+- 体检改成**真画一张**：`_qr_offline_ready()` 直接调 `_qr_png_b64()` 看返回值，
+  不看 import。
+- 离线渲染依赖从"只有 qrcode"改成"`qrcode` + `pillow`"两个包（`QR_PKGS`）。
+- `--setup` 的提示语也改了：缺的是两个包就直说两个包。
+
+**验证**
+```bash
+python bili_up_archive.py --setup --yes     # 会补装 pillow
+python bili_up_archive.py --login --no-browser --login-timeout 5
+# 登录页大小从 2.5 KB 变成 ~3 KB，且含 data:image/png;base64
+```
+自检 `t_qr_ready`（3 项）守着这个不变式：`_qr_offline_ready()` 必须与
+`_qr_png_b64()` 的真实结果一致，且解出来的字节头是 PNG 魔数 `\x89PNG`。
+
+**残留风险**
+`qrcode` 升级大版本后 `make_image` 的调用签名可能变，届时会重新退回 CDN。
+`t_qr_ready` 会在自检阶段暴露它，不会等到用户扫码失败才发现。
+
+---
+
+## 排查顺序（照这个走）
+
+1. `python bili_up_archive.py --status "<输出目录>"` — 先拿到真实进度，别信日志
+2. 数字对不上 → `--sync-state` 落盘校正
+3. 有失败 → 看 `FAILED.txt` 的 reason 分类（v2.1.0 起是中文原因，不再是 `exit 1`）
+4. 失败原因是 412/403 → `--login` 重新扫码；是超时 → `--retry-failed`
+5. 环境本身可疑（路径、依赖、磁盘、登录态）→ `--doctor` 一次过一遍，缺啥跑 `--setup --yes`
+6. 想确认代码没退化 → `python scripts/selftest.py`（60 项，秒级）

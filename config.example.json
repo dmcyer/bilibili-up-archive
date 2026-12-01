@@ -1,0 +1,13 @@
+{
+  "_comment": "复制为 config.json 后填写。留空则用命令行参数或默认值。",
+  "_comment_player_client": "web = 强制走网页端接口，和 cookie 配套最稳（默认）。想交回 yt-dlp 自己挑就填 auto；留空等同 auto。",
+  "_comment_codec": "h264（默认，兼容最好）/ av1（体积小）/ hevc / any（完全不挑编码）",
+  "cookie_file": "",
+  "out_root": "downloads",
+  "quality": 480,
+  "codec": "h264",
+  "chunk": 40,
+  "ytdlp": "",
+  "proxy": "",
+  "player_client": "web"
+}
