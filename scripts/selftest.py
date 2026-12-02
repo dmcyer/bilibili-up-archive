@@ -125,6 +125,35 @@ def t_child_env_proxy():
                 os.environ[k] = v
 
 
+def t_enforce_direct():
+    """设计原则：一律国内直连，除非用户显式要代理。
+    改 os.environ 而不是逐个子进程传 env=，是因为新增调用点会漏（E13）。"""
+    saved = {k: os.environ.get(k) for k in m.ENV_PROXY_KEYS}
+    snap = dict(m._ORIG_ENV_PROXIES)
+    try:
+        for k in m.ENV_PROXY_KEYS:
+            os.environ[k] = "http://127.0.0.1:7890"
+        m.enforce_direct_network(None)
+        check("清代理：http_proxy 消失", "http_proxy" not in os.environ)
+        check("清代理：HTTP_PROXY 消失", "HTTP_PROXY" not in os.environ)
+        check("清代理：ALL_PROXY 消失", "ALL_PROXY" not in os.environ)
+        check("清代理：NO_PROXY 置为 *", os.environ.get("NO_PROXY") == "*")
+
+        m.enforce_direct_network("http://127.0.0.1:1080")
+        check("给了代理：HTTPS_PROXY 写回", os.environ.get("HTTPS_PROXY") == "http://127.0.0.1:1080")
+        check("给了代理：NO_PROXY 不设通配", os.environ.get("NO_PROXY") != "*")
+
+        check("快照不被清理影响", m._ORIG_ENV_PROXIES == snap)
+    finally:
+        for k in m.ENV_PROXY_KEYS:
+            if saved[k] is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = saved[k]
+        os.environ.pop("NO_PROXY", None)
+        os.environ.pop("no_proxy", None)
+
+
 def t_extra_args():
     """坑：不指定 player_client 时 yt-dlp 可能回落到 tv/android 接口，
     拿不到 480P 以上、也更容易 412。这条是给 cookie 路线加固，不是替代 cookie。"""
@@ -365,6 +394,7 @@ def main():
         t_classify()
         t_child_env()
         t_child_env_proxy()
+        t_enforce_direct()
         t_extra_args()
         t_fmt_dur()
         t_norm_clip()

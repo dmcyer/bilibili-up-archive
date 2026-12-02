@@ -380,15 +380,15 @@ python bili_up_archive.py --doctor  # 应显示"环境里设了 ... 但本工具
 **加一层：环境里的代理端口可能是死的**
 
 2026-12-03 复查时撞到更糟的情况。环境变量里明明写着
-`http_proxy=http://127.0.0.1:57453`，但该端口没有任何进程在监听：
+`http_proxy` 指向 `127.0.0.1:<某个端口>`，但该端口没有任何进程在监听：
 
 ```bash
-netstat -ano | grep 57453        # 无记录
+netstat -ano | grep <端口>        # 无记录
 curl --noproxy '*'  https://api.bilibili.com/x/web-interface/nav   # HTTP 200, 0.40s
-curl -x http://127.0.0.1:57453 ...                                # HTTP 000, 2.04s 失败
+curl -x http://127.0.0.1:<端口> ...                               # HTTP 000, 2.04s 失败
 ```
 
-宿主进程重启后端口号会变（见过 65306、62298、57453），变量却还留着旧值。
+宿主进程每次启动会换一个端口号，变量却还留着上一次的旧值。
 修复前的行为就是照着这个死端口去连，直接 `WinError 10061 目标计算机积极拒绝`。
 
 所以这个 bug 分两档：**代理活着的时候慢一倍，代理死了的时候整批直接失败**。
@@ -398,6 +398,39 @@ curl -x http://127.0.0.1:57453 ...                                # HTTP 000, 2.
 历史日志里（修复前走代理）中位数 5.93 MiB/s 和 4.36 MiB/s，
 修复后直连实测 6.13 MiB/s，差距在噪声范围内——因为大文件瓶颈在服务端带宽，
 隧道开销被摊薄了。**收益主要来自稳定性，不是速度。**
+
+**再收紧一层：改整个进程环境，以及它的边界**
+
+2.3.2 把清理动作从"逐个子进程传 `env=`"改成直接改 `os.environ`，
+理由是调用点会漏——以后新增一处 `subprocess` 忘了带 `env=child_env()`，
+代理就漏进去了。
+
+但实测发现这么做**只能盖住一半**。宿主通过 `PYTHONPATH` 注入的
+`sitecustomize.py` 会在每个 Python 解释器启动时把 `HTTP_PROXY`/`HTTPS_PROXY`
+重新写回环境，加 `-E`（忽略 `PYTHON*` 变量）也挡不住，因为走的是 site 钩子：
+
+```python
+os.environ.pop("HTTP_PROXY"); os.environ.pop("HTTPS_PROXY")
+subprocess.run([sys.executable, "-c", "import os; print(os.environ.get('HTTP_PROXY'))"])
+# → 变量还在，被 shim 重新注入了
+```
+
+所以分工是这样的，别再指望清环境变量能包打天下：
+
+| 层 | 保证方式 | 有效性 |
+|---|---|---|
+| 本进程 urllib（API、枚举、扫码） | `enforce_direct_network()` 清环境 + `ProxyHandler({})` | 有效 |
+| `yt-dlp.exe`（实际下载视频的那个进程） | `--proxy ""`，yt-dlp 内部记为 `__noproxy__` | 有效，优先级高于环境变量和系统代理 |
+| 其它 Python 子进程（pip / uv 装依赖） | 继承清理后的环境，但会被 shim 重注入 | 无效，只能尽量 |
+
+下载这条之所以靠得住，靠的是 `--proxy ""` 这条命令行参数，不是环境变量。
+验证方式：`--simulate --verbose` 时 yt-dlp 自己会打出 `Proxy map`：
+
+```
+[debug] Proxy map: {'all': '__noproxy__'}
+```
+
+装依赖那一路被代理接管反而是好事——那些目标在境外，走宿主代理更通。
 
 ---
 

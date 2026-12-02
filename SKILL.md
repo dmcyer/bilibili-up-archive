@@ -97,10 +97,10 @@ cd ~/.workbuddy/skills/bilibili-up-archive/scripts
 python bili_up_archive.py --up "某UP主" --list-only
 
 # 全量 480P，按发布时间从新到旧
-python bili_up_archive.py --up 946974 --quality 480 --out "downloads"
+python bili_up_archive.py --up <UID或空间页> --quality 480 --out "downloads"
 
 # 只下最新的，累计视频时长封顶 150 小时
-python bili_up_archive.py --up 946974 --quality 480 --max-hours 150
+python bili_up_archive.py --up <UID或空间页> --quality 480 --max-hours 150
 ```
 
 ### 按合集归档
@@ -218,7 +218,7 @@ UP 主全量模式：
 ## 看进度
 
 ```bash
-python bili_up_archive.py --status "downloads"
+python bili_up_archive.py --status "downloads/<UP主名>"
 ```
 
 输出完成数 / 失败数 / 已下体积 / 平均速度 / 已用时 / 预计剩余。
@@ -299,9 +299,10 @@ python bili_up_archive.py --clean-temp "downloads"
 
 根因、修复、验证方法都在 `TROUBLESHOOTING.md`，这里只列症状索引。
 
-- **下载只有一半速度，日志里出现 `ProxyError` / `Tunnel connection failed: 502`**：
-  2.3.1 之前子进程会继承宿主的 `http_proxy`，绕一圈本机代理再出去。
-  现在默认强制直连；需要代理时显式 `--proxy`。→ E13
+- **下载慢一半，或日志里出现 `ProxyError` / `Tunnel connection failed: 502` /
+  `WinError 10061`**：宿主的 `http_proxy` 被继承，绕一圈本机代理再出去；
+  那个端口可能已经死了。2.3.1 起默认强制直连（硬保证是 `--proxy ""`），
+  需要代理时显式 `--proxy`。→ E13
 - **412 / 352**：cookie 过期或没带（现在直接 `--login` 重新扫码）。
   默认固定 `player_client=web` 能明显降低偶发 412，但**它不能替代 cookie**。→ E08
 - **跑到第 N 批突然整批返回码 1**：撞上了运行时的 Python 批量删除守卫
