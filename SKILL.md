@@ -274,7 +274,7 @@ python bili_up_archive.py --stop "downloads"
 ## 改代码后先自检
 
 ```bash
-python scripts/selftest.py          # 50 项，秒级，不联网
+python scripts/selftest.py          # 73 项，秒级，不联网
 python scripts/selftest.py --net    # 额外验证 STOP 中断（会下 1 个视频）
 ```
 

@@ -169,7 +169,7 @@ python scripts/bili_up_archive.py --doctor     # 输出里会显示 yt-dlp 和 f
 
 ### 自检用例都是先出过事
 
-`scripts/selftest.py` 有 65 项，几秒跑完，不联网。这些用例不是照覆盖率凑的：
+`scripts/selftest.py` 有 73 项，几秒跑完，不联网。这些用例不是照覆盖率凑的：
 `--clip 90-150` 曾经被拼成 `0:00:90`、搜索结果里的 `13:4` 忘了补零把时长统计算错、
 二维码缺 Pillow 的时候静默退回到 CDN——每一条都是先坏一次，才补成用例。
 改 `run_batch`、`reconcile_by_disk`、`build_format`、`child_env` 之前，先跑一遍。
@@ -225,7 +225,7 @@ bilibili-up-archive/
 ├── config.example.json   配置模板
 ├── scripts/
 │   ├── bili_up_archive.py   主程序（单个文件）
-│   └── selftest.py          自检（65 项，几秒，不联网）
+│   └── selftest.py          自检（73 项，几秒，不联网）
 └── vendor/               可选，放 yt-dlp.exe / ffmpeg.exe
 ```
 
@@ -283,7 +283,7 @@ downloads/<UP主名>/
 - [x] 脱敏发布包：`_build.py` 一键产出，白名单复制、正则脱敏、泄露自检（命中就不出包）。
       当前产物 `bilibili-up-archive-2.3.1-lite.zip`，0.08 MB。
 - [x] **GitHub 发布**：<https://github.com/dmcyer/bilibili-up-archive>（MIT）。
-      发布前按 `PUBLISHING.md` 脱敏，跑过泄露自检和 65 项自检。
+      发布前按 `PUBLISHING.md` 脱敏，跑过泄露自检和 73 项自检。
 - [ ] **传技能市场和社区作品**：包已经就绪，渠道还没定。
       上传前再核一遍 `ATTRIBUTION.md` 里第三方项目现在是什么状态。
 

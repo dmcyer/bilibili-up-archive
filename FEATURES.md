@@ -33,7 +33,7 @@
 | F25 | 失败清单随磁盘实况清理 | 自动 | `reconcile_by_disk()` |
 | F26 | 失败原因分类（412/403/超时/拦截） | 自动 | `classify_reason()` |
 | F27 | 空壳文件识别（< 100 KB 不算完成） | 自动 | `MIN_VALID` |
-| F28 | 自检脚本，13 组 / 57 项，每项对应一次真实事故 | `scripts/selftest.py` | — |
+| F28 | 自检脚本，19 组 / 73 项，每项对应一次真实事故 | `scripts/selftest.py` | — |
 | F29 | 日志按轮分隔，历史轮次不污染排查 | 自动 | `_download()` |
 | F30 | 固定网页端接口，降低 412 与降档概率 | 自动（`player_client` 可关） | `extra_args()` |
 | F31 | 扫码登录：出二维码、轮询、cookie 落盘 | `--login` | `do_login()` |
