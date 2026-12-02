@@ -1,4 +1,4 @@
-# 功能清单（v2.3.3）
+# 功能清单（v2.4.0）
 
 维护用说明。改功能先改这张表，再改代码，版本号同步到 `scripts/bili_up_archive.py` 的 `VERSION`。
 
@@ -33,10 +33,12 @@
 | F25 | 失败清单随磁盘实况清理 | 自动 | `reconcile_by_disk()` |
 | F26 | 失败原因分类（412/403/超时/拦截） | 自动 | `classify_reason()` |
 | F27 | 空壳文件识别（< 100 KB 不算完成） | 自动 | `MIN_VALID` |
-| F28 | 自检脚本，19 组 / 73 项，每项对应一次真实事故 | `scripts/selftest.py` | — |
+| F28 | 自检脚本，22 组 / 100 项，每项对应一次真实事故 | `scripts/selftest.py` | — |
 | F29 | 日志按轮分隔，历史轮次不污染排查 | 自动 | `_download()` |
 | F30 | 固定网页端接口，降低 412 与降档概率 | 自动（`player_client` 可关） | `extra_args()` |
 | F31 | 扫码登录：出二维码、轮询、cookie 落盘 | `--login` | `do_login()` |
+| F50 | 凭据存在用户数据目录，长期复用、不随技能升级丢 | 自动（`cookie_dir` 可改） | `app_data_dir()` + `cookie_netscape_file()` |
+| F51 | 老版本留在技能目录的 `cookie.txt` 自动搬家（两边都有则留档） | 自动 | `migrate_legacy_cookie()` |
 | F32 | 二维码渲染：内嵌 PNG（离线，需 qrcode+pillow）或 CDN JS 双路 | 自动 | `render_qr_html()` + `_qr_offline_ready()` |
 | F33 | 登录前先灌旧 cookie，保住 buvid4 等指纹 | 自动 | `jar_from_cookie_string()` |
 | F34 | 合集列表（合集 + 系列两种） | `--seasons` | `list_seasons()` |

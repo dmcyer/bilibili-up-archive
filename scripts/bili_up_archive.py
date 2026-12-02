@@ -34,7 +34,6 @@ B站 归档工具（v2.2）—— 单文件、只用标准库
 from __future__ import annotations
 
 import argparse
-import atexit
 import base64
 import hashlib
 import http.cookiejar
@@ -51,7 +50,7 @@ import urllib.request
 import webbrowser
 from datetime import datetime
 
-VERSION = "2.3.3"
+VERSION = "2.4.0"
 SCHEMA = 1
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -188,12 +187,86 @@ def load_config() -> dict:
         return {}
 
 
+COOKIE_HOME_ENV = "BILI_ARCHIVE_HOME"   # 想换地方就设它，测试与多账号都靠这个
+APP_DIR_NAME = "bilibili-up-archive"
+
+
+def app_data_dir(cfg: dict | None = None) -> str:
+    """存用户数据（登录凭据）的地方：用户级、跟技能目录无关、不进仓库。
+
+    放在技能目录里有过两次实际教训：升级技能要么覆盖掉它，要么打包发人时
+    连凭据一起带走。放到系统的用户数据目录之后，技能怎么换都不碰这里。
+
+    优先级：config.cookie_dir > 环境变量 BILI_ARCHIVE_HOME > 系统默认位置。
+    """
+    cfg = cfg or {}
+    p = (cfg.get("cookie_dir") or "").strip()
+    if p:
+        return os.path.expanduser(p)
+    p = (os.environ.get(COOKIE_HOME_ENV) or "").strip()
+    if p:
+        return os.path.expanduser(p)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
+    elif sys.platform == "darwin":
+        base = os.path.expanduser("~/Library/Application Support")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, APP_DIR_NAME)
+
+
 def default_cookie_path(cfg: dict) -> str:
-    """cookie 该存哪儿：config.cookie_file > skill 目录下的 cookie.txt。"""
+    """cookie 文本该存哪儿：config.cookie_file > 用户数据目录下的 cookie.txt。"""
     p = (cfg.get("cookie_file") or "").strip()
     if p:
         return os.path.expanduser(p)
-    return os.path.join(SKILL_ROOT, "cookie.txt")
+    return os.path.join(app_data_dir(cfg), "cookie.txt")
+
+
+def cookie_netscape_path(cfg: dict) -> str:
+    """给 yt-dlp 读的 Netscape 副本，和 cookie.txt 放同一目录，长期保留。"""
+    d = os.path.dirname(os.path.abspath(default_cookie_path(cfg)))
+    return os.path.join(d, "cookies.netscape.txt")
+
+
+def migrate_legacy_cookie(cfg: dict) -> str | None:
+    """把旧版本留在技能目录里的 cookie.txt 搬到用户数据目录。
+
+    2.3.x 及更早默认存在 `<技能目录>/cookie.txt`，升级技能时会跟着一起被
+    覆盖或打包。这里做一次性搬家：搬走而不是复制，不留第二份凭据；
+    万一两边都有，把旧的改名留档，绝不静默丢东西。
+    """
+    legacy = os.path.join(SKILL_ROOT, "cookie.txt")
+    dest = default_cookie_path(cfg)
+    if not os.path.isfile(legacy):
+        return None
+    if os.path.abspath(legacy) == os.path.abspath(dest):
+        return None
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+    except OSError as e:
+        log(f"[!] 建不了数据目录 {os.path.dirname(dest)}：{e}")
+        return None
+    if os.path.isfile(dest):
+        bak = os.path.join(os.path.dirname(os.path.abspath(dest)),
+                           "cookie.skill-dir-" + time.strftime("%Y%m%d") + ".txt")
+        try:
+            shutil.move(legacy, bak)
+            log(f"技能目录里另有一份旧 cookie，已改名留档：{bak}")
+        except OSError as e:
+            log(f"[!] 旧 cookie 挪不走（不影响使用）：{e}")
+        return bak
+    try:
+        shutil.move(legacy, dest)
+    except OSError as e:
+        log(f"[!] 登录凭据搬家失败（可手工搬，不影响下载）：{e}")
+        return None
+    try:
+        os.chmod(dest, 0o600)
+    except Exception:
+        pass
+    log(f"登录凭据已从技能目录迁到：{dest}（以后升级技能不会再弄丢）")
+    return dest
 
 
 # ------------------------------------------------------------------ 扫码登录
@@ -1002,7 +1075,7 @@ def print_status(outdir: str) -> int:
 # ------------------------------------------------------------------ 下载
 
 def resolve_cookie(cli: str | None, cfg: dict) -> str:
-    """优先级：--cookie > 环境变量 BILI_COOKIE > config.json > 空。"""
+    """优先级：--cookie > 环境变量 BILI_COOKIE > 配置文件 > 用户数据目录里的 cookie.txt。"""
     if cli:
         if os.path.isfile(cli):
             return open(cli, encoding="utf-8", errors="replace").read().strip()
@@ -1010,8 +1083,8 @@ def resolve_cookie(cli: str | None, cfg: dict) -> str:
     env = (os.environ.get("BILI_COOKIE") or "").strip()
     if env:
         return env
-    p = (cfg.get("cookie_file") or "").strip()
-    if p and os.path.isfile(p):
+    p = default_cookie_path(cfg)
+    if os.path.isfile(p):
         return open(p, encoding="utf-8", errors="replace").read().strip()
     return ""
 
@@ -1030,45 +1103,38 @@ def write_netscape(cookie: str, path: str) -> str:
     return path
 
 
-_COOKIE_TMP: list[str] = []
-COOKIE_TMP_PREFIX = "bili-cookies-"
+LEGACY_COOKIE_TMP_PREFIX = "bili-cookies-"   # 2.3.x 的临时文件命名，只用于清扫
 
 
-def discard_cookie_tmp() -> None:
-    """删掉本次写的临时 cookie 文件。注册在 atexit 上，正常退出都会执行。"""
-    for p in list(_COOKIE_TMP):
-        try:
-            os.remove(p)
-        except OSError:
-            pass
-        if p in _COOKIE_TMP:
-            _COOKIE_TMP.remove(p)
+def cookie_netscape_file(cookie: str, cfg: dict) -> str:
+    """把 cookie 写成 yt-dlp 读得懂的 Netscape 文件，落在用户数据目录里长期复用。
 
+    位置选在数据目录而不是输出目录：输出目录会连着 mp4 一起被打包、传网盘、
+    拷进移动硬盘，凭据夹在里面就等于送人。也不再用"临时文件 + 退出即删"：
+    删掉之后下次还得重新生成，强杀一次还会留垃圾；固定一个位置最省事。
 
-def cookie_tmpfile(cookie: str) -> str:
-    """把 cookie 写成 yt-dlp 能读的 Netscape 文件，放在**系统临时目录**。
-
-    早先是写 `<输出目录>/.cookies.txt`，问题很实际：那个目录会连同 mp4 一起被
-    分享、传网盘、拷进移动硬盘，等于把账号凭证夹带出去。写临时目录之后，
-    输出目录里只剩视频和状态文件，整个目录打包发人也不带凭据。
-
-    进程正常退出（含异常和 KeyboardInterrupt）由 atexit 清掉；
-    kill -9 或断电留下的，下次启动由 purge_cookie_tmp() 回收。
+    写入走 `临时名 → os.replace` 原子替换，并发跑两个任务也不会读到半截文件。
+    cookie 为空时返回空字符串，`build_cmd()` 看到假值就不加 `--cookies`。
     """
-    fd, path = tempfile.mkstemp(prefix=COOKIE_TMP_PREFIX, suffix=".txt")
-    os.close(fd)
-    write_netscape(cookie, path)
-    if not _COOKIE_TMP:
-        atexit.register(discard_cookie_tmp)
-    _COOKIE_TMP.append(path)
+    if not cookie:
+        return ""
+    path = cookie_netscape_path(cfg)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    write_netscape(cookie, tmp)
+    try:
+        os.chmod(tmp, 0o600)
+    except Exception:
+        pass
+    os.replace(tmp, path)
     return path
 
 
-def purge_cookie_tmp(max_age_h: float = 24.0) -> int:
-    """回收上次被强杀留下的临时 cookie 文件。返回清掉的数量。
+def cleanup_legacy_tmp(max_age_h: float = 24.0) -> int:
+    """清扫 2.3.x 留在系统临时目录里的 cookie 文件。返回清掉的数量。
 
-    只动临时目录里符合自己命名规则的、且超过 max_age_h 的文件，
-    不去碰别人正在跑的那一份（同机器上并发跑两个任务时不会互相踩）。
+    2.4.0 起不再产生这类文件，这里只处理老版本被强杀后留下的残留。
+    只动符合旧命名、且超过 max_age_h 的文件，不碰正在跑的别的东西。
     """
     n = 0
     now = time.time()
@@ -1077,7 +1143,7 @@ def purge_cookie_tmp(max_age_h: float = 24.0) -> int:
     except OSError:
         return 0
     for fn in names:
-        if not (fn.startswith(COOKIE_TMP_PREFIX) and fn.endswith(".txt")):
+        if not (fn.startswith(LEGACY_COOKIE_TMP_PREFIX) and fn.endswith(".txt")):
             continue
         p = os.path.join(tempfile.gettempdir(), fn)
         try:
@@ -1531,7 +1597,7 @@ def download_single(raw: str, outdir: str, quality: int, cookie: str,
     if url.startswith("BV") or url.startswith("av"):
         url = f"https://www.bilibili.com/video/{url}"
 
-    cpath = cookie_tmpfile(cookie)          # 临时目录，不进输出目录（隐私）
+    cpath = cookie_netscape_file(cookie, cfg)   # 数据目录，不进输出目录（隐私）
     archive = os.path.join(outdir, ".archive.txt")
     exe = find_ytdlp(args.ytdlp, cfg)
     clip = getattr(args, "clip", None)
@@ -1887,6 +1953,13 @@ def run_doctor(cfg: dict, args, proxy: str | None, out_root: str) -> int:
             # 合并不需要 ffprobe，只是 yt-dlp 某些附加功能会用；缺了不影响下载
             log(f"[{warn}] 缺 {tool}（不影响合并，可选）。{hint}")
 
+    cp = default_cookie_path(cfg)
+    if os.path.isfile(cp):
+        log(f"[{ok}] 凭据文件：{cp}（{os.path.getsize(cp)} 字节）")
+    else:
+        log(f"[{warn}] 凭据文件还没建：{cp}")
+        log(f"      跑 --login 扫码后会自动写到这里")
+
     ck = resolve_cookie(args.cookie, cfg)
     if not ck:
         log(f"[{bad}] 没有 cookie。跑 --login 扫码，或填 config.json 的 cookie_file")
@@ -2009,7 +2082,8 @@ def main() -> int:
     proxy = args.proxy or (cfg.get("proxy") or None)
     _ENV_STATE["proxy"] = proxy      # 子进程环境按它决定直连还是走代理
     enforce_direct_network(proxy)    # 一律直连：先清干净，显式给了代理才写回
-    purge_cookie_tmp()               # 回收上次被强杀留下的临时 cookie 文件
+    cleanup_legacy_tmp()             # 清扫 2.3.x 留在系统临时目录里的 cookie
+    migrate_legacy_cookie(cfg)       # 老版本存在技能目录里的凭据搬到数据目录
     out_root = args.out or cfg.get("out_root") or "downloads"
 
     # --status 分支：纯读取，不联网
@@ -2243,7 +2317,7 @@ def main() -> int:
 
 def _download(bvids: list[str], state: State, args, cfg, outdir,
               quality, cookie, chunk, proxy, codec: str = "h264") -> None:
-    cpath = cookie_tmpfile(cookie)          # 临时目录，不进输出目录（隐私）
+    cpath = cookie_netscape_file(cookie, cfg)   # 数据目录，不进输出目录（隐私）
     archive = os.path.join(outdir, ".archive.txt")
     seeded = seed_archive(outdir, archive)
     if seeded:

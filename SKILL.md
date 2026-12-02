@@ -73,7 +73,10 @@ python bili_up_archive.py --login
 ```
 
 它会生成一个二维码页面并**自动用浏览器打开**，手机 B站 App 扫一下、点确认，
-cookie 就写进 `config.json` 里 `cookie_file` 指定的位置（没配就写到 skill 目录的 `cookie.txt`）。
+cookie 就写进用户数据目录里的 `cookie.txt`（Windows 是
+`%LOCALAPPDATA%\bilibili-up-archive\`，macOS 是 `~/Library/Application Support/bilibili-up-archive/`）。
+这个位置和技能目录无关，升级、重装、删掉技能目录都不会丢；也可以在 `config.json`
+里用 `cookie_dir` / `cookie_file` 指到别处。
 
 - 页面是本地 HTML，二维码用 CDN 的 QRCode.js 渲染；**装了 `qrcode` + `pillow`
   （两个都要）就改成内嵌 PNG，完全离线**，体检会真画一张来确认能不能离线
@@ -81,7 +84,8 @@ cookie 就写进 `config.json` 里 `cookie_file` 指定的位置（没配就写�
 - 扫码前就超时（默认 180 秒）：`--login-timeout 300` 给多点时间
 - 二维码 3 分钟有效，过期重跑一次就行
 
-取 cookie 的优先级（从高到低）：`--cookie` > 环境变量 `BILI_COOKIE` > `config.json` 的 `cookie_file`。
+取 cookie 的优先级（从高到低）：`--cookie` > 环境变量 `BILI_COOKIE` > `config.json` 的
+`cookie_file` > 用户数据目录里的 `cookie.txt`。
 
 **cookie 是唯一的身份凭证，这个设计不改。** 扫码登录走的是 B站 官方 passport 接口，
 不涉及签名破解、代理池、模拟客户端这类手段。脚本额外固定 `player_client=web`
@@ -266,14 +270,14 @@ python bili_up_archive.py --stop "downloads"
 | `CHANGELOG.md` | 版本记录 | 维护用 |
 | `config.example.json` | 配置模板 | 别删 |
 | `config.json` | 本机实际配置（含个人路径） | 不入库 |
-| `cookie.txt` | `--login` 默认落盘位置（若未配 cookie_file） | 不入库 |
+| `cookie.txt` | **不在这里**：2.4.0 起在用户数据目录 `%LOCALAPPDATA%\bilibili-up-archive\` | 技能目录不该有它 |
 | `scripts/bili_up_archive.py` | 主程序，单文件无依赖（只用标准库） | 别删 |
 | `scripts/selftest.py` | 自检脚本，改完代码先跑它 | 维护用 |
 
 ## 改代码后先自检
 
 ```bash
-python scripts/selftest.py          # 73 项，秒级，不联网
+python scripts/selftest.py          # 100 项，秒级，不联网
 python scripts/selftest.py --net    # 额外验证 STOP 中断（会下 1 个视频）
 ```
 

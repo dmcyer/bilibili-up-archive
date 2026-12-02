@@ -155,45 +155,91 @@ def t_enforce_direct():
         os.environ.pop("no_proxy", None)
 
 
-def t_cookie_tmp():
-    """cookie 必须写在系统临时目录，不能落进输出目录（隐私）。"""
-    import tempfile as _tf
-    outdir = tempfile.mkdtemp(prefix="bua-selftest-cookie-")
+def t_cookie_store(tmp):
+    """坑：cookie 用完就删，每次下载重写一遍；kill -9 还会留垃圾。
+    2.4.0 改成固定落在用户数据目录，长期复用。这里同时验证：
+    不进输出目录、不用临时目录、空 cookie 不产生文件、重复写是覆盖不是追加。"""
+    store = os.path.join(tmp, "cookie-store")
+    outdir = os.path.join(tmp, "cookie-out")
+    os.makedirs(outdir, exist_ok=True)
+    old = os.environ.get(m.COOKIE_HOME_ENV)
+    os.environ[m.COOKIE_HOME_ENV] = store
     try:
-        p = m.cookie_tmpfile("SESSDATA=abc123; bili_jct=def456")
-        check("临时 cookie 文件已创建", os.path.isfile(p))
+        p = m.cookie_netscape_file("SESSDATA=abc123; bili_jct=def456", {})
+        check("Netscape 文件已创建", bool(p) and os.path.isfile(p))
+        check("落在数据目录", os.path.abspath(p).startswith(os.path.abspath(store)))
         check("不在输出目录里",
-              os.path.dirname(os.path.abspath(p)) != os.path.abspath(outdir))
-        check("落在系统临时目录",
-              os.path.dirname(os.path.abspath(p)) == os.path.abspath(_tf.gettempdir()))
-        check("文件名带专用前缀", os.path.basename(p).startswith(m.COOKIE_TMP_PREFIX))
+              not os.path.abspath(p).startswith(os.path.abspath(outdir)))
+        check("不在系统临时目录",
+              os.path.dirname(os.path.abspath(p)) != os.path.abspath(tempfile.gettempdir()))
+        check("是 Netscape 格式", "# Netscape HTTP Cookie File" in open(p, encoding="utf-8").read())
         body = open(p, encoding="utf-8").read()
-        check("是 Netscape 格式", "# Netscape HTTP Cookie File" in body)
         check("cookie 值已写入", "abc123" in body and "def456" in body)
-        check("已登记待清理", p in m._COOKIE_TMP)
-        m.discard_cookie_tmp()
-        check("清理后文件消失", not os.path.exists(p))
-        check("登记表已清空", m._COOKIE_TMP == [])
 
-        # 输出目录里不该出现任何 cookie 文件
+        p2 = m.cookie_netscape_file("SESSDATA=zzz", {})
+        body2 = open(p2, encoding="utf-8").read()
+        check("重复写是覆盖而不是追加", p2 == p and "abc123" not in body2 and "zzz" in body2)
+        check("没有留下 .tmp 半截文件",
+              [x for x in os.listdir(store) if x.endswith(".tmp")] == [])
+
+        check("没有 cookie 时不给路径", m.cookie_netscape_file("", {}) == "")
         leftovers = [x for x in os.listdir(outdir) if "cookie" in x.lower()]
         check("输出目录无 cookie 残留", leftovers == [], str(leftovers))
     finally:
-        shutil.rmtree(outdir, ignore_errors=True)
+        if old is None:
+            os.environ.pop(m.COOKIE_HOME_ENV, None)
+        else:
+            os.environ[m.COOKIE_HOME_ENV] = old
 
 
-def t_purge_cookie_tmp():
-    """上次被强杀留下的临时 cookie，下次启动要能回收。"""
-    import tempfile as _tf
-    d = _tf.gettempdir()
-    stale = os.path.join(d, m.COOKIE_TMP_PREFIX + "stale-test.txt")
-    fresh = os.path.join(d, m.COOKIE_TMP_PREFIX + "fresh-test.txt")
+def t_migrate_legacy_cookie(tmp):
+    """坑：2.3.x 把 cookie.txt 放在技能目录里，升级技能就跟着没了。
+    迁移必须"搬走而不是复制"，且两边都有时留档、不覆盖新版。"""
+    old_root = m.SKILL_ROOT
+    old = os.environ.get(m.COOKIE_HOME_ENV)
+    root = os.path.join(tmp, "fake-skill")
+    store = os.path.join(tmp, "migrate-store")
+    os.makedirs(root, exist_ok=True)
+    os.makedirs(store, exist_ok=True)
+    legacy = os.path.join(root, "cookie.txt")
+    m.SKILL_ROOT = root
+    os.environ[m.COOKIE_HOME_ENV] = store
+    try:
+        with open(legacy, "w", encoding="utf-8") as f:
+            f.write("SESSDATA=old; bili_jct=keep\n")
+        got = m.migrate_legacy_cookie({})
+        dest = m.default_cookie_path({})
+        check("旧凭据搬到数据目录", got == dest and os.path.isfile(dest))
+        check("技能目录不留第二份", not os.path.exists(legacy))
+        check("搬运后内容原样", "SESSDATA=old" in open(dest, encoding="utf-8").read())
+        check("没有旧文件时再跑是空操作", m.migrate_legacy_cookie({}) is None)
+
+        with open(legacy, "w", encoding="utf-8") as f:
+            f.write("SESSDATA=new\n")
+        bak = m.migrate_legacy_cookie({})
+        check("两边都有则留档", bool(bak) and os.path.isfile(bak))
+        check("留档是技能目录那份", bool(bak) and "SESSDATA=new" in open(bak, encoding="utf-8").read())
+        check("数据目录那份没被覆盖",
+              "SESSDATA=old" in open(dest, encoding="utf-8").read())
+    finally:
+        m.SKILL_ROOT = old_root
+        if old is None:
+            os.environ.pop(m.COOKIE_HOME_ENV, None)
+        else:
+            os.environ[m.COOKIE_HOME_ENV] = old
+
+
+def t_cleanup_legacy_tmp():
+    """2.3.x 被强杀会在系统临时目录留下 cookie 文件，2.4.0 启动时顺手清掉。"""
+    d = tempfile.gettempdir()
+    stale = os.path.join(d, m.LEGACY_COOKIE_TMP_PREFIX + "stale-test.txt")
+    fresh = os.path.join(d, m.LEGACY_COOKIE_TMP_PREFIX + "fresh-test.txt")
     try:
         for p in (stale, fresh):
             open(p, "w", encoding="utf-8").write("x")
         old = time.time() - 48 * 3600
         os.utime(stale, (old, old))
-        n = m.purge_cookie_tmp(max_age_h=24)
+        n = m.cleanup_legacy_tmp(max_age_h=24)
         check("回收了超过 24h 的残留", not os.path.exists(stale))
         check("没动刚写的那个", os.path.exists(fresh))
         check("返回数量 >= 1", n >= 1, str(n))
@@ -333,7 +379,7 @@ def t_stop(tmp, cookie):
     if not ck:
         print("[skip] 没有可用 cookie，跳过联网 STOP 测试")
         return
-    cp = m.cookie_tmpfile(ck)      # 走生产路径：临时目录，不进测试输出目录
+    cp = m.cookie_netscape_file(ck, {})   # 走生产路径：数据目录，不进测试输出目录
     st = m.State(d)
     bvids = ["BV1xx411c7mD", "BV1xx411c7mE"]
     st.init_items([{"bvid": b, "title": b, "length": "10:00", "parts": 1} for b in bvids])
@@ -445,8 +491,9 @@ def main():
         t_child_env()
         t_child_env_proxy()
         t_enforce_direct()
-        t_cookie_tmp()
-        t_purge_cookie_tmp()
+        t_cookie_store(tmp)
+        t_migrate_legacy_cookie(tmp)
+        t_cleanup_legacy_tmp()
         t_extra_args()
         t_fmt_dur()
         t_norm_clip()

@@ -1,5 +1,56 @@
 # CHANGELOG
 
+## 2.4.0 — 2026-12-03
+
+**登录凭据改成长期保存，位置挪出技能目录**
+
+2.3.3 把 cookie 写到系统临时目录、跑完就删，安全是够安全，但代价逐渐显出来：
+每次下载都要重新生成一遍；被强杀还会留垃圾；而且凭据真正读的地方
+（`config.json` 的 `cookie_file`）往往指向某个一次性的临时项目目录，
+换个环境就找不到，等于白扫一次码。用户的要求很直接：不要用完就删，
+存到一个外部相对稳定的地方。
+
+### 决定
+
+固定存一份，位置放在系统的**用户数据目录**，和技能目录、下载目录都分开：
+
+| 系统 | 路径 |
+|---|---|
+| Windows | `%LOCALAPPDATA%\bilibili-up-archive\` |
+| macOS | `~/Library/Application Support/bilibili-up-archive/` |
+| Linux | `$XDG_CONFIG_HOME/bilibili-up-archive/`（默认 `~/.config/...`） |
+
+目录里两个文件：`cookie.txt` 是登录原文（`--login` 写它），`cookies.netscape.txt`
+是给 yt-dlp 读的转换副本，每次跑自动同步。选 `LOCALAPPDATA` 而不是漫游目录，
+是因为凭据和设备绑定，跟着账号漫游到另一台机器上本来也用不了。
+
+### 改动
+
+| 位置 | 改法 |
+|---|---|
+| `app_data_dir()`（新增） | 定数据目录，优先级：`config.cookie_dir` > `BILI_ARCHIVE_HOME` > 系统默认 |
+| `cookie_netscape_file()`（新增） | 写 Netscape 副本到数据目录，临时名 + `os.replace` 原子替换；cookie 为空返回 `""`，`build_cmd()` 据此不加 `--cookies` |
+| `migrate_legacy_cookie()`（新增） | 老版本留在技能目录的 `cookie.txt` 一次性搬过来；两边都有时改名留档，不覆盖新版 |
+| `cleanup_legacy_tmp()`（原 `purge_cookie_tmp`） | 只负责清扫 2.3.x 留在 `%TEMP%` 的 `bili-cookies-*`，不再生产这类文件 |
+| `resolve_cookie()` | 最后一档从 `config.cookie_file` 改成 `default_cookie_path()`，配置留空也能读到默认位置 |
+| `download_single()` / `_download()` | `cookie_tmpfile()` → `cookie_netscape_file(cookie, cfg)` |
+| `run_doctor()` | 打印凭据文件路径与字节数，文件不存在时给提示 |
+| 删除 | `cookie_tmpfile()` / `discard_cookie_tmp()` / `_COOKIE_TMP` / `atexit` 依赖 |
+
+### 验证
+
+- `--doctor`：`[OK] 凭据文件：<你的用户目录> 字节）`，登录态有效。
+- 自检 93 → **100 项**：新增 `t_cookie_store`（10 项）、`t_migrate_legacy_cookie`（7 项）、
+  `t_cleanup_legacy_tmp`（3 项），断言"落在数据目录、不在输出目录、不在 `%TEMP%`、
+  重复写是覆盖不是追加、不留 `.tmp`、空 cookie 不给路径、搬家不留第二份"。
+
+### 残留风险
+
+- 数据目录里长期存在一份明文凭证，等同于账号密码。这是"不用每次扫码"必须付的代价，
+  所以位置选在用户私有目录，并在 `PUBLISHING.md` 里明确它不该进任何发布包。
+- 2.3.x 在 `%TEMP%` 的残留会在下次启动时清掉（超过 24 小时的才动）。
+- 旧项目目录里那份 `cookie.txt`（别的工具自己的配置）不会被搬走，避免把人家弄坏。
+
 ## 2.3.3 — 2026-12-03
 
 **账号凭证不再和视频混在同一个目录里**

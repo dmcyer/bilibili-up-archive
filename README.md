@@ -1,6 +1,6 @@
 # B站 UP 主投稿归档工具
 
-**类型**：技能包（Skill）· **宿主**：WorkBuddy / Claude · **许可**：MIT · **版本**：2.3.3
+**类型**：技能包（Skill）· **宿主**：WorkBuddy / Claude · **许可**：MIT · **版本**：2.4.0
 
 这个仓库是一个技能包，不是普通的 Python 项目。入口是 [`SKILL.md`](SKILL.md)：
 文件开头的 YAML 里写了技能名、适用场景和触发词，宿主读到这段，就知道什么时候该调用它；
@@ -129,8 +129,15 @@ python scripts/bili_up_archive.py --doctor     # 输出里会显示 yt-dlp 和 f
 ### 登录只走扫码
 
 空间接口对没登录的请求直接返回 412 或 352，所以必须先登录。
-`--login` 用 B站 官方的二维码接口，手机上确认之后把 cookie 存到本地文件，往后每次都读这个文件；
-默认存在技能目录里的 `cookie.txt`，也可以先在 `config.json` 的 `cookie_file` 里指定别的位置。
+`--login` 用 B站 官方的二维码接口，手机上确认之后把 cookie 存一份到本地，往后每次都读它。
+存的位置不在项目里，而在系统的用户数据目录（Windows 是
+`%LOCALAPPDATA%\bilibili-up-archive\`），跟技能目录、下载目录都分开：
+升级技能不会覆盖它，整包发视频也不会带上它，扫一次能用一个月，不用每次重扫。
+
+原先它是"临时文件、跑完就删"，问题在于删了下次还得重新生成，中途被强杀还会留垃圾。
+现在固定放一份在那里，只在 cookie 变了的时候覆盖，多出的一点点代价是磁盘上多一份凭证——
+所以位置选在用户私有目录，不是 `%TEMP%`，也不是任何会被打包的地方。
+
 存之前会先把旧 cookie 读进来，保住 `buvid3`、`buvid4` 这类设备标识，免得每次登录都被当成新设备。
 签名破解、代理池、模拟客户端这些都不做。
 
@@ -183,7 +190,7 @@ yt-dlp --simulate --verbose --proxy "" <视频地址> 2>&1 | grep "Proxy map"
 
 ### 自检用例都是先出过事
 
-`scripts/selftest.py` 有 73 项，几秒跑完，不联网。这些用例不是照覆盖率凑的：
+`scripts/selftest.py` 有 100 项，几秒跑完，不联网。这些用例不是照覆盖率凑的：
 `--clip 90-150` 曾经被拼成 `0:00:90`、搜索结果里的 `13:4` 忘了补零把时长统计算错、
 二维码缺 Pillow 的时候静默退回到 CDN——每一条都是先坏一次，才补成用例。
 改 `run_batch`、`reconcile_by_disk`、`build_format`、`child_env` 之前，先跑一遍。
@@ -239,7 +246,7 @@ bilibili-up-archive/
 ├── config.example.json   配置模板
 ├── scripts/
 │   ├── bili_up_archive.py   主程序（单个文件）
-│   └── selftest.py          自检（73 项，几秒，不联网）
+│   └── selftest.py          自检（100 项，几秒，不联网）
 └── vendor/               可选，放 yt-dlp.exe / ffmpeg.exe
 ```
 
@@ -255,12 +262,20 @@ downloads/<UP主名>/
 └── _download.log     运行日志
 ```
 
-目录里**没有** cookie 文件。yt-dlp 需要一份 Netscape 格式的 cookie 才能下，
-那份文件写在系统临时目录，跑完就删。这么改是因为原来它写在输出目录里，
-等于把账号凭证和视频放在一起——分享 mp4、传网盘、拷进移动硬盘时很容易一起带走。
+目录里**没有** cookie 文件。yt-dlp 要一份 Netscape 格式的 cookie 才能下，
+那份东西放在用户数据目录里，跟输出目录无关：
 
-进程被强杀或者断电时会留下临时文件，下次启动自动回收（只清超过 24 小时的，
-不会踩到同机器上正在跑的另一份）。
+```
+%LOCALAPPDATA%\bilibili-up-archive\
+├── cookie.txt              登录凭据原文（k=v; k=v），--login 写它
+└── cookies.netscape.txt    给 yt-dlp 读的副本，每次跑自动同步
+```
+
+早先它写在输出目录（`.cookies.txt`），等于把账号凭证和视频放在一起，分享 mp4、
+传网盘、拷进移动硬盘时很容易一起带走。后来改成"临时目录 + 跑完即删"，
+安全了但每次都得重写，被强杀还会留垃圾。现在固定一份在用户私有目录里，
+既不会被打包带走，也不用反复生成。要换地方就设 `cookie_dir` 或环境变量
+`BILI_ARCHIVE_HOME`；想确认当前用的是哪份，`--doctor` 会把路径和字节数打出来。
 
 ---
 
@@ -298,9 +313,9 @@ downloads/<UP主名>/
 - [ ] **把体积数字量全**：已经量到 yt-dlp 独立版 23.6 MB、ffmpeg essentials 压缩包 119 MB、BtbN LGPL 版 171 MB；
       还缺"ffmpeg.exe 解压后单体多大"和"整包压出来多大"两个数。
 - [x] 脱敏发布包：`_build.py` 一键产出，白名单复制、正则脱敏、泄露自检（命中就不出包）。
-      当前产物 `bilibili-up-archive-2.3.3-lite.zip`，0.09 MB。
+      当前产物 `bilibili-up-archive-2.4.0-lite.zip`，0.10 MB。
 - [x] **GitHub 发布**：<https://github.com/dmcyer/bilibili-up-archive>（MIT）。
-      发布前按 `PUBLISHING.md` 脱敏，跑过泄露自检和 73 项自检。
+      发布前按 `PUBLISHING.md` 脱敏，跑过泄露自检和 100 项自检。
 - [ ] **传技能市场和社区作品**：包已经就绪，渠道还没定。
       上传前再核一遍 `ATTRIBUTION.md` 里第三方项目现在是什么状态。
 
