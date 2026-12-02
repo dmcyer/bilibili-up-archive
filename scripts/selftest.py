@@ -333,8 +333,7 @@ def t_stop(tmp, cookie):
     if not ck:
         print("[skip] 没有可用 cookie，跳过联网 STOP 测试")
         return
-    cp = os.path.join(d, ".cookies.txt")
-    m.write_netscape(ck, cp)
+    cp = m.cookie_tmpfile(ck)      # 走生产路径：临时目录，不进测试输出目录
     st = m.State(d)
     bvids = ["BV1xx411c7mD", "BV1xx411c7mE"]
     st.init_items([{"bvid": b, "title": b, "length": "10:00", "parts": 1} for b in bvids])
