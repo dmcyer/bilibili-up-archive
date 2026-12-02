@@ -1,4 +1,4 @@
-# 功能清单（v2.3.0）
+# 功能清单（v2.3.1）
 
 维护用说明。改功能先改这张表，再改代码，版本号同步到 `scripts/bili_up_archive.py` 的 `VERSION`。
 
@@ -51,6 +51,8 @@
 | F43 | 依赖自动安装：探测 uv/winget/choco/brew/apt/dnf/pacman 择一 | `--setup` | `run_setup()` + `*_install_cmd()` |
 | F44 | 安装两段式：默认预演，`--yes` 才执行；装完自动复核 | `--setup --yes` | `run_setup()` |
 | F45 | 贡献与原创性说明（第三方依赖 / 借鉴 / 原创逐项对照） | — | `ATTRIBUTION.md` |
+| F46 | 强制直连：清掉子进程继承的 6 个代理变量 + `--proxy ""` 双保险 | 默认 | `child_env()` + `extra_args()` |
+| F47 | 代理体检：环境里有代理就明说会忽略，并给出真要代理的配法 | `--doctor` | `run_doctor()` |
 
 ## 设计取舍
 

@@ -312,6 +312,73 @@ python bili_up_archive.py --login --no-browser --login-timeout 5
 
 ---
 
+## E13 · 说是直连，实际所有下载都绕了一圈本机代理
+
+**现象**
+文档和 `--proxy` 的 help 都写"默认直连"，但下载速度只有预期的一半左右，
+日志里偶尔出现这种报错：
+
+```
+ERROR: [BiliBili] BV1xxxxxxxxx: Unable to download webpage:
+<urlopen error Tunnel connection failed: 502 Bad Gateway>
+(caused by ProxyError('<urlopen error Tunnel connection failed: 502 Bad Gateway'>))
+```
+
+`ProxyError` + `Tunnel connection failed` 是走 HTTP CONNECT 隧道代理时的典型特征。
+直连不会出这种错误——直连报的是 DNS 或 timeout。
+
+**根因**
+两处叠加，缺一不可：
+
+1. `extra_args()` 原来写的是 `["--proxy", proxy] if proxy else []`——
+   没配置代理就**完全不带**这个参数。yt-dlp 于是回落到 urllib 默认行为：
+   读 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量。
+2. `child_env()` 只是 `os.environ.copy()`，原样把宿主的代理变量递给了子进程。
+
+于是宿主（IDE、桌面端、某些公司网络客户端）设的
+`http_proxy=http://127.0.0.1:<端口>` 被 yt-dlp 照单全收。
+
+**这条为什么会潜伏很久**：API 层（`Bili.__init__`）是 `ProxyHandler({})`
+显式禁代理的，所以 `--doctor`、空间枚举、登录全都正常直连；
+只有真正下载的 yt-dlp 子进程走代理。表象是"能用，就是慢"，不报错就很难发现。
+
+**实测差距**（同一个视频取元数据，各跑一次）
+
+| 方式 | 耗时 | `Proxy map` |
+|---|---|---|
+| 继承环境代理 | 5.57 s | `{'https': 'http://127.0.0.1:<端口>', ...}` |
+| 清空环境变量 | 2.44 s | `{'no': '127.0.0.1,localhost,::1'}` |
+| `--proxy ""` | 2.35 s | `{'all': '__noproxy__'}` |
+
+**修复**
+- `child_env()` 先无条件清掉 `ENV_PROXY_KEYS` 里的六个变量
+  （`HTTP(S)_PROXY` / `ALL_PROXY` 的大小写两套），
+  只有用户真的指定了代理才写回去；直连时另设 `NO_PROXY=*`。
+- `extra_args()` 改成 `["--proxy", proxy if proxy else ""]`。
+  `--proxy ""` 在 yt-dlp 里等价于 `__noproxy__`，**优先级高于环境变量和系统代理**，
+  光清环境变量不够——Windows 上还有可能被注册表里的系统代理接回去。
+- `--doctor` 增加一行代理体检：环境里有代理变量就明说"会忽略它，走直连"，
+  并告诉用户真要代理该怎么配。
+
+**验证**
+```bash
+python scripts/selftest.py          # t_child_env_proxy 6 项 + t_extra_args 8 项
+python bili_up_archive.py --doctor  # 应显示"环境里设了 ... 但本工具会忽略它"
+```
+
+端到端确认（脚本真实生成的环境与参数下跑 yt-dlp）：
+无代理配置 → `Proxy map: {'all': '__noproxy__'}`，标题正常取到；
+`--proxy http://127.0.0.1:1080` → `Proxy map: {'all': 'http://127.0.0.1:1080'}`。
+
+**残留风险 / 副作用**
+- 已经下载完的文件不受影响，只是当时慢，**不需要重下**。
+- 在需要代理才能访问 B站 的网络里（海外、部分公司内网），
+  现在必须显式给 `--proxy` 或写进 `config.json` 的 `proxy`，
+  否则会直连失败。这是有意的取舍：默认值对准大多数使用场景（中国大陆直连最快）。
+- 本机回环地址也被这套逻辑覆盖，测试本地端口时要记得 `--proxy` 是关的。
+
+---
+
 ## 排查顺序（照这个走）
 
 1. `python bili_up_archive.py --status "<输出目录>"` — 先拿到真实进度，别信日志

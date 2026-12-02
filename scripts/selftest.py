@@ -96,6 +96,35 @@ def t_child_env():
         os.environ.pop("CODEBUDDY_TOOL_CALL_ID", None)
 
 
+def t_child_env_proxy():
+    """坑（E13）：宿主设了 http_proxy，子进程原样继承，yt-dlp 就绕一圈本机代理出去。
+    实测同一请求走代理 5.5s、直连 2.4s，还会偶发 502 Tunnel connection failed。"""
+    saved = {k: os.environ.get(k) for k in m.ENV_PROXY_KEYS}
+    saved_state = dict(m._ENV_STATE)
+    os.environ["HTTP_PROXY"] = os.environ["http_proxy"] = "http://127.0.0.1:7890"
+    os.environ["HTTPS_PROXY"] = os.environ["https_proxy"] = "http://127.0.0.1:7890"
+    try:
+        m._ENV_STATE["proxy"] = None
+        e = m.child_env()
+        check("无代理配置时清掉 http_proxy", "http_proxy" not in e)
+        check("无代理配置时清掉 HTTP_PROXY", "HTTP_PROXY" not in e)
+        check("无代理配置时清掉 https_proxy", "https_proxy" not in e)
+        check("无代理配置时 NO_PROXY 置为 *", e.get("NO_PROXY") == "*")
+
+        m._ENV_STATE["proxy"] = "http://127.0.0.1:1080"
+        e2 = m.child_env()
+        check("指定代理时写回子进程环境", e2.get("HTTPS_PROXY") == "http://127.0.0.1:1080")
+        check("指定代理时不设 NO_PROXY 通配", e2.get("NO_PROXY") != "*")
+    finally:
+        m._ENV_STATE.clear()
+        m._ENV_STATE.update(saved_state)
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def t_extra_args():
     """坑：不指定 player_client 时 yt-dlp 可能回落到 tv/android 接口，
     拿不到 480P 以上、也更容易 412。这条是给 cookie 路线加固，不是替代 cookie。"""
@@ -104,10 +133,14 @@ def t_extra_args():
     c = m.extra_args({"player_client": ""}, None)
     d = m.extra_args({"player_client": "web"}, "http://127.0.0.1:1080")
     check("默认注入 player_client=web", "bilibili:player_client=web" in a)
-    check("auto 时不注入", b == [])
-    check("留空时等同 auto", c == [])
+    # 没指定代理时必须显式 --proxy ""（E13）。断言的是"只有这一对参数"，
+    # 既确认禁了代理，也确认 auto 时没多塞 extractor-args。
+    check("auto 时不注入 extractor-args", b == ["--proxy", ""])
+    check("留空时等同 auto", c == ["--proxy", ""])
+    check("无代理时显式传空串禁用", a[:2] == ["--proxy", ""])
     check("代理与 extractor-args 可共存",
           "--proxy" in d and "bilibili:player_client=web" in d)
+    check("指定代理时原样透传", d[d.index("--proxy") + 1] == "http://127.0.0.1:1080")
 
 
 def t_fmt_dur():
@@ -331,6 +364,7 @@ def main():
         t_reconcile(tmp)
         t_classify()
         t_child_env()
+        t_child_env_proxy()
         t_extra_args()
         t_fmt_dur()
         t_norm_clip()

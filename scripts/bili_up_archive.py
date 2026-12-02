@@ -50,7 +50,7 @@ import urllib.request
 import webbrowser
 from datetime import datetime
 
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 SCHEMA = 1
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -88,7 +88,12 @@ DEST_RE = re.compile(r"\[download\] Destination: (.+)")
 STOP_NAME = "STOP"
 
 # 运行期自愈开关：一旦命中 safe-delete 拦截，后续批次彻底关掉该守卫
-_ENV_STATE = {"force_off": False}
+_ENV_STATE = {"force_off": False, "proxy": None}
+
+# 会覆盖"直连"意图的环境变量。yt-dlp 用 urllib 建 opener，默认吃这几个；
+# 只要宿主环境里设了（例如 IDE / 桌面端自带的透明代理），子进程就会默默被接管。
+ENV_PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                  "http_proxy", "https_proxy", "all_proxy")
 
 
 def log(msg: str = "") -> None:
@@ -998,7 +1003,10 @@ def extra_args(cfg: dict, proxy: str | None,
     clip：只截一段（"00:01:00-00:03:00"）。不加 --force-keyframes-at-cuts，
     所以切点是关键帧对齐的，可能差一两秒——换的是不重编码、快十倍。
     """
-    extra = ["--proxy", proxy] if proxy else []
+    # 没指定代理就显式传空串。yt-dlp 把 --proxy "" 理解为 __noproxy__，
+    # 优先级高于环境变量和系统代理设置；只清环境变量的话，
+    # Windows 上还可能被注册表里的系统代理接回去（E13）。
+    extra = ["--proxy", proxy if proxy else ""]
     # 便携包自带 ffmpeg 时显式指给 yt-dlp，别指望用户先把 PATH 配好
     vf = vendored_ffmpeg()
     if vf:
@@ -1190,6 +1198,19 @@ def child_env(force_off: bool = False) -> dict:
             env.pop(GUARD_ENABLED, None)
         else:
             env[GUARD_THRESHOLD] = "1000000"
+
+    # 3) 代理：不做这一条的话，宿主的 http_proxy 会被子进程继承，
+    #    表现是 yt-dlp 的 [debug] Proxy map 指向 127.0.0.1:<端口>，
+    #    请求绕一圈本机服务代理再出去（详见 TROUBLESHOOTING E13）。
+    #    这里一律先清干净，只有用户真的指定了代理才设回去。
+    for k in ENV_PROXY_KEYS:
+        env.pop(k, None)
+    p = _ENV_STATE.get("proxy")
+    if p:
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            env[k] = p
+    else:
+        env["NO_PROXY"] = env["no_proxy"] = "*"
     return env
 
 
@@ -1727,6 +1748,18 @@ def run_doctor(cfg: dict, args, proxy: str | None, out_root: str) -> int:
         log("       ↑ 太老了，本工具要 3.8+")
         problems += 1
 
+    # 代理：宿主的 http_proxy 会被子进程继承，不显式处理就会绕一圈本机代理（E13）
+    env_proxies = {k: os.environ[k] for k in ENV_PROXY_KEYS if os.environ.get(k)}
+    if proxy:
+        log(f"[{ok}] 代理：已指定 {proxy}，API 与 yt-dlp 都走它")
+    elif env_proxies:
+        first = sorted(set(env_proxies.values()))[0]
+        log(f"[{ok}] 代理：环境里设了 {first}（{len(env_proxies)} 个变量），"
+            f"但本工具会**忽略**它，B站 走直连")
+        log("       要走代理：--proxy http://127.0.0.1:端口，或写进 config.json 的 proxy")
+    else:
+        log(f"[{ok}] 代理：环境里没有代理变量，直连")
+
     exe = find_ytdlp(args.ytdlp, cfg)
     try:
         ver = subprocess.run([exe, "--version"], capture_output=True, text=True,
@@ -1877,6 +1910,7 @@ def main() -> int:
 
     cfg = load_config()
     proxy = args.proxy or (cfg.get("proxy") or None)
+    _ENV_STATE["proxy"] = proxy      # 子进程环境按它决定直连还是走代理
     out_root = args.out or cfg.get("out_root") or "downloads"
 
     # --status 分支：纯读取，不联网

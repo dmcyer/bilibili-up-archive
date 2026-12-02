@@ -167,7 +167,7 @@ python bili_up_archive.py --search "关键词" --limit 3 --download
 | `--setup` | 装依赖：yt-dlp / ffmpeg / 可选 qrcode，默认只预演 |
 | `--yes` | 配合 `--setup`，真正执行安装 |
 | `--login` | 扫码登录 |
-| `--proxy` | 给 API 和 yt-dlp 用的代理；默认**显式禁代理**直连 |
+| `--proxy` | 给 API 和 yt-dlp 用的代理。不给就**强制直连**：环境里的 `HTTP(S)_PROXY` 会被清掉，并给 yt-dlp 传 `--proxy ""`。海外或内网需要代理时必须显式给 |
 | `--chunk` | 每批提交给 yt-dlp 的条目数，默认 40 |
 
 ## 编码：为什么默认锁 h264
@@ -299,6 +299,9 @@ python bili_up_archive.py --clean-temp "downloads"
 
 根因、修复、验证方法都在 `TROUBLESHOOTING.md`，这里只列症状索引。
 
+- **下载只有一半速度，日志里出现 `ProxyError` / `Tunnel connection failed: 502`**：
+  2.3.1 之前子进程会继承宿主的 `http_proxy`，绕一圈本机代理再出去。
+  现在默认强制直连；需要代理时显式 `--proxy`。→ E13
 - **412 / 352**：cookie 过期或没带（现在直接 `--login` 重新扫码）。
   默认固定 `player_client=web` 能明显降低偶发 412，但**它不能替代 cookie**。→ E08
 - **跑到第 N 批突然整批返回码 1**：撞上了运行时的 Python 批量删除守卫
