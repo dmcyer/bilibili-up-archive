@@ -7,9 +7,9 @@
 | 项 | 现状 | 处理 |
 |---|---|---|
 | `config.json` | 含本机绝对路径 `<你的用户目录>`、`downloads` | **不入库**（已在 `.gitignore`），发布包只带 `config.example.json` |
-| `cookie.txt` / `*.cookies.txt` | `--login` 默认落盘位置，等同账号密码 | **必须 gitignore**（已加），发布包里不能有这两个文件 |
+| `cookie.txt` | `--login` 默认落盘位置，等同账号密码 | **必须 gitignore**（已加），发布包里不能有 |
 | `SKILL.md` | 正文里 `downloads` 这类示例路径 | 发布版换成 `./downloads/<UP主名>` |
-| cookie 值 | 未写进任何代码文件 | ✅ 已确认无泄漏；`.cookies.txt` 只在运行时生成在输出目录，已 gitignore |
+| cookie 值 | 未写进任何代码文件 | ✅ 已确认无泄漏；运行时用的 Netscape 文件只写在系统临时目录，用后即删（2.3.3 起不再落进输出目录） |
 | 登录二维码页面 | 写到系统临时目录 `bili_login_qr.html`，含一次性 `qrcode_key` | 不随包发布；3 分钟自动失效，无持久凭据 |
 | 默认输出路径 | 硬编码 `downloads` | 改成 `./downloads` 或读配置 |
 | 运行产物 | `state.json` / `PROGRESS.md` / `*.mp4` | 已 gitignore |

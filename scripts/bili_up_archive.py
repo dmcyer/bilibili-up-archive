@@ -34,6 +34,7 @@ B站 归档工具（v2.2）—— 单文件、只用标准库
 from __future__ import annotations
 
 import argparse
+import atexit
 import base64
 import hashlib
 import http.cookiejar
@@ -50,7 +51,7 @@ import urllib.request
 import webbrowser
 from datetime import datetime
 
-VERSION = "2.3.2"
+VERSION = "2.3.3"
 SCHEMA = 1
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -1029,6 +1030,65 @@ def write_netscape(cookie: str, path: str) -> str:
     return path
 
 
+_COOKIE_TMP: list[str] = []
+COOKIE_TMP_PREFIX = "bili-cookies-"
+
+
+def discard_cookie_tmp() -> None:
+    """删掉本次写的临时 cookie 文件。注册在 atexit 上，正常退出都会执行。"""
+    for p in list(_COOKIE_TMP):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+        if p in _COOKIE_TMP:
+            _COOKIE_TMP.remove(p)
+
+
+def cookie_tmpfile(cookie: str) -> str:
+    """把 cookie 写成 yt-dlp 能读的 Netscape 文件，放在**系统临时目录**。
+
+    早先是写 `<输出目录>/.cookies.txt`，问题很实际：那个目录会连同 mp4 一起被
+    分享、传网盘、拷进移动硬盘，等于把账号凭证夹带出去。写临时目录之后，
+    输出目录里只剩视频和状态文件，整个目录打包发人也不带凭据。
+
+    进程正常退出（含异常和 KeyboardInterrupt）由 atexit 清掉；
+    kill -9 或断电留下的，下次启动由 purge_cookie_tmp() 回收。
+    """
+    fd, path = tempfile.mkstemp(prefix=COOKIE_TMP_PREFIX, suffix=".txt")
+    os.close(fd)
+    write_netscape(cookie, path)
+    if not _COOKIE_TMP:
+        atexit.register(discard_cookie_tmp)
+    _COOKIE_TMP.append(path)
+    return path
+
+
+def purge_cookie_tmp(max_age_h: float = 24.0) -> int:
+    """回收上次被强杀留下的临时 cookie 文件。返回清掉的数量。
+
+    只动临时目录里符合自己命名规则的、且超过 max_age_h 的文件，
+    不去碰别人正在跑的那一份（同机器上并发跑两个任务时不会互相踩）。
+    """
+    n = 0
+    now = time.time()
+    try:
+        names = os.listdir(tempfile.gettempdir())
+    except OSError:
+        return 0
+    for fn in names:
+        if not (fn.startswith(COOKIE_TMP_PREFIX) and fn.endswith(".txt")):
+            continue
+        p = os.path.join(tempfile.gettempdir(), fn)
+        try:
+            if now - os.path.getmtime(p) > max_age_h * 3600:
+                os.remove(p)
+                n += 1
+        except OSError:
+            pass
+    return n
+
+
 def extra_args(cfg: dict, proxy: str | None,
                clip: str | None = None, part: int | None = None) -> list[str]:
     """除代理外，还要给 yt-dlp 补哪些参数。
@@ -1471,8 +1531,7 @@ def download_single(raw: str, outdir: str, quality: int, cookie: str,
     if url.startswith("BV") or url.startswith("av"):
         url = f"https://www.bilibili.com/video/{url}"
 
-    cpath = os.path.join(outdir, ".cookies.txt")
-    write_netscape(cookie, cpath)
+    cpath = cookie_tmpfile(cookie)          # 临时目录，不进输出目录（隐私）
     archive = os.path.join(outdir, ".archive.txt")
     exe = find_ytdlp(args.ytdlp, cfg)
     clip = getattr(args, "clip", None)
@@ -1950,6 +2009,7 @@ def main() -> int:
     proxy = args.proxy or (cfg.get("proxy") or None)
     _ENV_STATE["proxy"] = proxy      # 子进程环境按它决定直连还是走代理
     enforce_direct_network(proxy)    # 一律直连：先清干净，显式给了代理才写回
+    purge_cookie_tmp()               # 回收上次被强杀留下的临时 cookie 文件
     out_root = args.out or cfg.get("out_root") or "downloads"
 
     # --status 分支：纯读取，不联网
@@ -2183,8 +2243,7 @@ def main() -> int:
 
 def _download(bvids: list[str], state: State, args, cfg, outdir,
               quality, cookie, chunk, proxy, codec: str = "h264") -> None:
-    cpath = os.path.join(outdir, ".cookies.txt")
-    write_netscape(cookie, cpath)
+    cpath = cookie_tmpfile(cookie)          # 临时目录，不进输出目录（隐私）
     archive = os.path.join(outdir, ".archive.txt")
     seeded = seed_archive(outdir, archive)
     if seeded:

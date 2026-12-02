@@ -1,5 +1,36 @@
 # CHANGELOG
 
+## 2.3.3 — 2026-12-03
+
+**账号凭证不再和视频混在同一个目录里**
+
+输出目录里原来有一个 `.cookies.txt`，2551 字节，内容是完整的 `SESSDATA` 与
+`bili_jct`，权限等同账号密码。它和 mp4 平级放在一起，而那个目录的典型操作是
+整包发给朋友、传网盘、拷进移动硬盘——每次都把凭证一起带走，而且事后想不起来清。
+本机一次性扫出 5 个。
+
+### 改动
+
+| 位置 | 改法 |
+|---|---|
+| `cookie_tmpfile()`（新增） | cookie 写到系统临时目录，文件名带 `bili-cookies-` 前缀，登记到 `_COOKIE_TMP` |
+| `discard_cookie_tmp()`（新增） | 注册在 `atexit` 上，正常结束 / 报错 / Ctrl-C 都会删 |
+| `purge_cookie_tmp()`（新增） | 启动时扫临时目录，只回收超过 24 小时的残留（kill -9、断电留下的） |
+| `download_single()` / `_download()` | 两处 `os.path.join(outdir, ".cookies.txt")` 改成 `cookie_tmpfile(cookie)` |
+
+24 小时门槛是为了不误删同机器上另一个正在跑的任务，它们用的是不同文件。
+
+### 验证
+
+- 实机下载一遍，输出目录只剩 `.archive.txt` 和 mp4，临时目录无 `bili-cookies-*` 残留。
+- 自检 80 → **93 项**，新增 `t_cookie_tmp`（9 项）、`t_purge_cookie_tmp`（3 项）。
+- 历史残留：本机 5 个旧 `.cookies.txt` 已送回收站（可恢复），目录里不再有凭证。
+
+### 顺带
+
+`CHANGELOG` 里一处实测记录带了真实视频标题和 BV 号，换成占位符。
+示例统一用公开 UP 主（影视飓风的 mid 和公开视频），这是 `PUBLISHING.md` 本来定的规范。
+
 ## 2.3.2 — 2026-12-03
 
 **把"一律国内直连"定成默认原则，并说清它的边界**
@@ -159,9 +190,9 @@ $ python bili_up_archive.py --setup --yes
 - `selftest.py` 从 17 项扩到 **50 项**，全过（`python scripts/selftest.py`）
 - 扫码登录全链路实测：生成二维码 → 无头浏览器截图 → 在线解码，
   解出来的正是 `https://account.bilibili.com/h5/account-h5/auth/scan-web?...qrcode_key=...`
-- 合集下载实测：`--up 946974 --season 百万支票 --limit 1`，
-  产物 `01_给你100万随便花？… [BV1SgTWzEEmF].mp4`，h264 852×480
-- 片段截取实测：`--video BV1xx411c7mD --clip 00:01:00-00:01:20`，输出正好 20.00 秒
+- 合集下载实测：`--up <UID> --season <合集名> --limit 1`，
+  产物 `01_标题 [BV1xxxxxxxxx].mp4`，h264 852×480
+- 片段截取实测：`--video BV1xxxxxxxxx --clip 00:01:00-00:01:20`，输出正好 20.00 秒
 
 ### 参考来源
 
@@ -243,7 +274,7 @@ yt-dlp 每合并一个视频删 2 个临时流文件，40 条一批 = 80 次删�
 - `--clean-temp DIR`：清理撞线中断留下的 `*.f<id>.*` 临时流文件（本次实测 39 个 / 747 MB）。
 - `_refresh()` 体积自愈：`[Merger] Merging...` 是合并**开始前**打印的，那一刻 mp4 还没落盘，
   直接 stat 会拿到 0。改为每次落盘时对 done 且 size=0 的条目补 stat。
-- 计时从真正开始下载算，不再把枚举耗时（约 80 秒）算进速度和 ETA。
+- 计时从实际开始下载算，不再把枚举耗时（约 80 秒）算进速度和 ETA。
 - 已归档条目不再交给 yt-dlp 重复确认（每个白跑 4~5 秒）。
 - ETA 在速度未知时显示 `--` 而不是误导性的 `0m00s`。
 

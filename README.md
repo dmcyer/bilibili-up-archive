@@ -1,6 +1,6 @@
 # B站 UP 主投稿归档工具
 
-**类型**：技能包（Skill）· **宿主**：WorkBuddy / Claude · **许可**：MIT · **版本**：2.3.2
+**类型**：技能包（Skill）· **宿主**：WorkBuddy / Claude · **许可**：MIT · **版本**：2.3.3
 
 这个仓库是一个技能包，不是普通的 Python 项目。入口是 [`SKILL.md`](SKILL.md)：
 文件开头的 YAML 里写了技能名、适用场景和触发词，宿主读到这段，就知道什么时候该调用它；
@@ -252,12 +252,15 @@ downloads/<UP主名>/
 ├── PROGRESS.md       给人看的进度
 ├── FAILED.txt        失败清单（有失败才会生成）
 ├── .archive.txt      断点续传用的记录
-├── .cookies.txt      这次跑用的 cookie 副本
 └── _download.log     运行日志
 ```
 
-`.cookies.txt` 是从登录文件复制过来的，等同于账号凭证。这个目录不要整个传给别人或者传到网盘，
-要分享内容时只挑 mp4。
+目录里**没有** cookie 文件。yt-dlp 需要一份 Netscape 格式的 cookie 才能下，
+那份文件写在系统临时目录，跑完就删。这么改是因为原来它写在输出目录里，
+等于把账号凭证和视频放在一起——分享 mp4、传网盘、拷进移动硬盘时很容易一起带走。
+
+进程被强杀或者断电时会留下临时文件，下次启动自动回收（只清超过 24 小时的，
+不会踩到同机器上正在跑的另一份）。
 
 ---
 
@@ -295,7 +298,7 @@ downloads/<UP主名>/
 - [ ] **把体积数字量全**：已经量到 yt-dlp 独立版 23.6 MB、ffmpeg essentials 压缩包 119 MB、BtbN LGPL 版 171 MB；
       还缺"ffmpeg.exe 解压后单体多大"和"整包压出来多大"两个数。
 - [x] 脱敏发布包：`_build.py` 一键产出，白名单复制、正则脱敏、泄露自检（命中就不出包）。
-      当前产物 `bilibili-up-archive-2.3.2-lite.zip`，0.08 MB。
+      当前产物 `bilibili-up-archive-2.3.3-lite.zip`，0.09 MB。
 - [x] **GitHub 发布**：<https://github.com/dmcyer/bilibili-up-archive>（MIT）。
       发布前按 `PUBLISHING.md` 脱敏，跑过泄露自检和 73 项自检。
 - [ ] **传技能市场和社区作品**：包已经就绪，渠道还没定。

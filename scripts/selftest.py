@@ -15,6 +15,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("bua", os.path.join(HERE, "bili_up_archive.py"))
@@ -152,6 +153,56 @@ def t_enforce_direct():
                 os.environ[k] = saved[k]
         os.environ.pop("NO_PROXY", None)
         os.environ.pop("no_proxy", None)
+
+
+def t_cookie_tmp():
+    """cookie 必须写在系统临时目录，不能落进输出目录（隐私）。"""
+    import tempfile as _tf
+    outdir = tempfile.mkdtemp(prefix="bua-selftest-cookie-")
+    try:
+        p = m.cookie_tmpfile("SESSDATA=abc123; bili_jct=def456")
+        check("临时 cookie 文件已创建", os.path.isfile(p))
+        check("不在输出目录里",
+              os.path.dirname(os.path.abspath(p)) != os.path.abspath(outdir))
+        check("落在系统临时目录",
+              os.path.dirname(os.path.abspath(p)) == os.path.abspath(_tf.gettempdir()))
+        check("文件名带专用前缀", os.path.basename(p).startswith(m.COOKIE_TMP_PREFIX))
+        body = open(p, encoding="utf-8").read()
+        check("是 Netscape 格式", "# Netscape HTTP Cookie File" in body)
+        check("cookie 值已写入", "abc123" in body and "def456" in body)
+        check("已登记待清理", p in m._COOKIE_TMP)
+        m.discard_cookie_tmp()
+        check("清理后文件消失", not os.path.exists(p))
+        check("登记表已清空", m._COOKIE_TMP == [])
+
+        # 输出目录里不该出现任何 cookie 文件
+        leftovers = [x for x in os.listdir(outdir) if "cookie" in x.lower()]
+        check("输出目录无 cookie 残留", leftovers == [], str(leftovers))
+    finally:
+        shutil.rmtree(outdir, ignore_errors=True)
+
+
+def t_purge_cookie_tmp():
+    """上次被强杀留下的临时 cookie，下次启动要能回收。"""
+    import tempfile as _tf
+    d = _tf.gettempdir()
+    stale = os.path.join(d, m.COOKIE_TMP_PREFIX + "stale-test.txt")
+    fresh = os.path.join(d, m.COOKIE_TMP_PREFIX + "fresh-test.txt")
+    try:
+        for p in (stale, fresh):
+            open(p, "w", encoding="utf-8").write("x")
+        old = time.time() - 48 * 3600
+        os.utime(stale, (old, old))
+        n = m.purge_cookie_tmp(max_age_h=24)
+        check("回收了超过 24h 的残留", not os.path.exists(stale))
+        check("没动刚写的那个", os.path.exists(fresh))
+        check("返回数量 >= 1", n >= 1, str(n))
+    finally:
+        for p in (stale, fresh):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
 
 
 def t_extra_args():
@@ -395,6 +446,8 @@ def main():
         t_child_env()
         t_child_env_proxy()
         t_enforce_direct()
+        t_cookie_tmp()
+        t_purge_cookie_tmp()
         t_extra_args()
         t_fmt_dur()
         t_norm_clip()

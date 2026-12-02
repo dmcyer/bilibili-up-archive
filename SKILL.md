@@ -198,7 +198,6 @@ UP 主全量模式：
 ├── PROGRESS.md       # 人可读进度快照：进度条+体积+速度+ETA+失败表
 ├── FAILED.txt        # 失败清单（有失败才生成），可 --retry-failed 重试
 ├── .archive.txt      # yt-dlp 断点续传台账
-├── .cookies.txt      # 本次用的 Netscape 格式 cookie
 └── _download.log     # 运行日志（追加写）
 ```
 
